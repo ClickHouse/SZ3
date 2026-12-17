@@ -39,7 +39,21 @@ class InterpolationDecomposition : public concepts::DecompositionInterface<T, in
             }
         }
 
+        if (blocksize == 0 || blocksize % 2 != 0) {
+            throw std::out_of_range("SZ3 interpolation: invalid blocksize");
+        }
+        if (anchor_stride != 0 && (anchor_stride & (anchor_stride - 1)) != 0) {
+            throw std::out_of_range("SZ3 interpolation: invalid anchor_stride");
+        }
+        if (interp_id < 0 || static_cast<size_t>(interp_id) >= interpolators.size()) {
+            throw std::out_of_range("SZ3 interpolation: invalid interp_id");
+        }
+
         init();
+
+        if (direction_sequence_id < 0 || static_cast<size_t>(direction_sequence_id) >= dim_sequences.size()) {
+            throw std::out_of_range("SZ3 interpolation: invalid direction_sequence_id");
+        }
 
         this->quant_inds = quant_inds.data();
         double eb = quantizer.get_eb();
