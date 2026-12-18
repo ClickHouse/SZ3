@@ -39,7 +39,7 @@ class InterpolationDecomposition : public concepts::DecompositionInterface<T, in
             }
         }
 
-        if (blocksize == 0 || blocksize % 2 != 0) {
+        if (blocksize != interpolation_blocksize) {
             throw std::out_of_range("SZ3 interpolation: invalid blocksize");
         }
         if (anchor_stride != 0 && (anchor_stride & (anchor_stride - 1)) != 0) {
@@ -111,7 +111,7 @@ class InterpolationDecomposition : public concepts::DecompositionInterface<T, in
         interp_id = conf.interpAlgo;
         direction_sequence_id = conf.interpDirection;
         anchor_stride = conf.interpAnchorStride;
-        blocksize = 32;  // a empirical value. Can be very large but not helpful
+        blocksize = interpolation_blocksize;
         eb_alpha = conf.interpAlpha;
         eb_beta = conf.interpBeta;
 
@@ -484,6 +484,7 @@ class InterpolationDecomposition : public concepts::DecompositionInterface<T, in
 
     int interp_level = -1;
     int interp_id;
+    static constexpr uint interpolation_blocksize = 32;
     uint blocksize;
     std::vector<std::string> interpolators = {"linear", "cubic"};
     int *quant_inds;
