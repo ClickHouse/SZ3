@@ -3,7 +3,9 @@
 
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 
 #include "SZ3/encoder/HuffmanEncoder.hpp"
 #include "SZ3/predictor/Predictor.hpp"
@@ -15,8 +17,10 @@ class ComposedPredictor : public concepts::PredictorInterface<T, N> {
    public:
     using block_iter = typename block_data<T, N>::block_iterator;
 
-    ComposedPredictor(std::vector<std::shared_ptr<concepts::PredictorInterface<T, N>>> predictors)
-        : predictors(predictors) {
+    // `max_blocks` bounds the number of selections that `load` accepts: a block stores one selection.
+    ComposedPredictor(std::vector<std::shared_ptr<concepts::PredictorInterface<T, N>>> predictors,
+                      size_t max_blocks = std::numeric_limits<size_t>::max())
+        : predictors(predictors), max_blocks(max_blocks) {
         if (predictors.empty()) {
             throw std::invalid_argument("Empty predictor list for ComposedPredictor.");
         }
@@ -75,6 +79,8 @@ class ComposedPredictor : public concepts::PredictorInterface<T, N> {
         }
         size_t selection_size = 0;
         read(selection_size, c, remaining_length);
+        if (selection_size > max_blocks)
+            throw std::out_of_range("SZ3 composed predictor: invalid selection count");
         if (selection_size > 0) {
             HuffmanEncoder<int> selection_encoder;
             selection_encoder.load(c, remaining_length);
@@ -118,6 +124,7 @@ class ComposedPredictor : public concepts::PredictorInterface<T, N> {
 
    private:
     std::vector<std::shared_ptr<concepts::PredictorInterface<T, N>>> predictors;
+    size_t max_blocks;
     std::vector<int> selection;
     int sid = 0;               // selected index
     size_t current_index = 0;  // for decompression only

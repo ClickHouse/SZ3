@@ -87,7 +87,7 @@ public:
     }
 
     ALWAYS_INLINE T recover_pred(T pred, int quant_index) {
-        return pred + 2 * (quant_index - this->radius) * this->error_bound;
+        return pred + 2 * (static_cast<int64_t>(quant_index) - this->radius) * this->error_bound;
     }
 
     ALWAYS_INLINE T recover_unpred() {

@@ -1,7 +1,9 @@
 #ifndef SZ3_BLOCKWISE_DECOMPOSITION_HPP
 #define SZ3_BLOCKWISE_DECOMPOSITION_HPP
 
+#include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 #include "Decomposition.hpp"
 #include "SZ3/def.hpp"
@@ -26,7 +28,7 @@ class BlockwiseDecomposition : public concepts::DecompositionInterface<T, int, N
     }
 
     std::vector<int> compress(const Config &conf, T *data) override {
-        auto data_with_padding = std::make_shared<block_data<T, N>>(data, conf.dims, predictor.get_padding(), true);
+        auto data_with_padding = std::make_shared<block_data<T, N>>(data, conf.dims, get_padding(), true);
         auto block = data_with_padding->block_iter(conf.blockSize);
         std::vector<int> quant_inds;
         quant_inds.reserve(conf.num);
@@ -46,10 +48,11 @@ class BlockwiseDecomposition : public concepts::DecompositionInterface<T, int, N
     }
 
     T *decompress(const Config &conf, std::vector<int> &quant_inds, T *dec_data) override {
+        if (conf.blockSize <= 0) throw std::out_of_range("SZ3 blockwise: invalid block size");
+
         int *quant_inds_pos = &quant_inds[0];
 
-        auto data_with_padding =
-            std::make_shared<block_data<T, N>>(dec_data, conf.dims, predictor.get_padding(), false);
+        auto data_with_padding = std::make_shared<block_data<T, N>>(dec_data, conf.dims, get_padding(), false);
         auto block = data_with_padding->block_iter(conf.blockSize);
         do {
             concepts::PredictorInterface<T, N> *predictor_withfallback = &predictor;
@@ -81,6 +84,9 @@ class BlockwiseDecomposition : public concepts::DecompositionInterface<T, int, N
     std::pair<int, int> get_out_range() override { return quantizer.get_out_range(); }
 
    private:
+    // A block that `predictor` cannot handle uses `fallback_predictor`, so the padding has to be enough for both.
+    size_t get_padding() { return std::max(predictor.get_padding(), fallback_predictor.get_padding()); }
+
     Predictor predictor;
     Quantizer quantizer;
     LorenzoPredictor<T, N, 1> fallback_predictor;

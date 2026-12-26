@@ -51,16 +51,18 @@ std::shared_ptr<concepts::CompressorInterface<T>> make_compressor_lorenzo_regres
     if (conf.regression) {
         if (use_single_predictor) {
             return make_compressor_sz_generic<T, N>(
-                make_decomposition_blockwise<T, N>(conf, RegressionPredictor<T, N>(conf.blockSize, conf.absErrorBound),
-                                                   quantizer),
+                make_decomposition_blockwise<T, N>(
+                    conf, RegressionPredictor<T, N>(conf.blockSize, conf.absErrorBound, conf.num), quantizer),
                 encoder, lossless);
         } else {
-            predictors.push_back(std::make_shared<RegressionPredictor<T, N>>(conf.blockSize, conf.absErrorBound));
+            predictors.push_back(
+                std::make_shared<RegressionPredictor<T, N>>(conf.blockSize, conf.absErrorBound, conf.num));
         }
     }
 
     return make_compressor_sz_generic<T, N>(
-        make_decomposition_blockwise<T, N>(conf, ComposedPredictor<T, N>(predictors), quantizer), encoder, lossless);
+        make_decomposition_blockwise<T, N>(conf, ComposedPredictor<T, N>(predictors, conf.num), quantizer), encoder,
+        lossless);
 }
 
 template <class T, uint N>

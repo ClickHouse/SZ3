@@ -2,6 +2,8 @@
 #define SZ3_REGRESSION_PREDICTOR_HPP
 
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 
 #include "SZ3/encoder/HuffmanEncoder.hpp"
 #include "SZ3/predictor/Predictor.hpp"
@@ -19,9 +21,11 @@ class RegressionPredictor : public concepts::PredictorInterface<T, N> {
 
     RegressionPredictor() : quantizer_independent(0), quantizer_liner(0), prev_coeffs{0}, current_coeffs{0} {}
 
-    RegressionPredictor(uint block_size, double eb)
+    // `max_blocks` bounds the number of coefficients that `load` accepts: a block stores at most N + 1 of them.
+    RegressionPredictor(uint block_size, double eb, size_t max_blocks = std::numeric_limits<size_t>::max())
         : quantizer_independent(eb / (N + 1)),
           quantizer_liner(eb / (N + 1) / block_size),
+          max_blocks(max_blocks),
           prev_coeffs{0},
           current_coeffs{0} {}
 
@@ -109,6 +113,8 @@ class RegressionPredictor : public concepts::PredictorInterface<T, N> {
     void load(const uchar *&c, size_t &remaining_length) override {
         size_t coeff_size = 0;
         read(coeff_size, c, remaining_length);
+        if (coeff_size / (N + 1) > max_blocks)
+            throw std::out_of_range("SZ3 regression predictor: invalid coefficient count");
         if (coeff_size > 0) {
             quantizer_independent.load(c, remaining_length);
             quantizer_liner.load(c, remaining_length);
@@ -145,6 +151,7 @@ class RegressionPredictor : public concepts::PredictorInterface<T, N> {
 
    private:
     LinearQuantizer<T> quantizer_independent, quantizer_liner;
+    size_t max_blocks = std::numeric_limits<size_t>::max();
     std::vector<int> regression_coeff_quant_inds;
     size_t regression_coeff_index = 0;
     std::array<T, N + 1> prev_coeffs;

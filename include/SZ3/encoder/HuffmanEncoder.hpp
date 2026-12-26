@@ -241,7 +241,8 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
         remaining -= sizeof(size_t);
         if (n->t)  // root->t==1 means that all state values are the same (constant)
         {
-            for (count = 0; count < targetLength; count++) out[count] = n->c + offset;
+            for (count = 0; count < targetLength; count++)
+                out[count] = static_cast<T>(static_cast<int64_t>(n->c) + offset);
             return out;
         }
 
@@ -262,7 +263,7 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
                 throw std::out_of_range("SZ3 Huffman: corrupted tree");
 
             if (n->t) {
-                out[count] = n->c + offset;
+                out[count] = static_cast<T>(static_cast<int64_t>(n->c) + offset);
                 n = t;
                 count++;
             }
@@ -271,8 +272,10 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
         return out;
     }
 
-    // empty function
-    void postprocess_decode() override { SZ_FreeHuffman(); }
+    void postprocess_decode() override {
+        SZ_FreeHuffman();
+        decode_nodes = std::vector<node_t>();
+    }
 
     // load Huffman tree
     void load(const uchar *&c, size_t &remaining_length) override {
@@ -280,34 +283,27 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
         if (remaining_length < 2 * sizeof(int))
             throw std::out_of_range("SZ3 Huffman: truncated tree header");
         nodeCount = bytesToInt32_bigEndian(c);
-        int stateNum = bytesToInt32_bigEndian(c + sizeof(int)) * 2;
         /// `nodeCount` comes from untrusted data. Bound it before it is used in size computations so
-        /// the encodeStartIndex arithmetic below cannot overflow and the tree cannot be read past the buffer.
+        /// the tree_bytes arithmetic below cannot overflow and the tree cannot be read past the buffer.
         if (nodeCount <= 0 || static_cast<size_t>(nodeCount) > remaining_length)
             throw std::out_of_range("SZ3 Huffman: invalid node count");
-        size_t encodeStartIndex;
-        if (nodeCount <= 256)
-            encodeStartIndex = 1 + 3 * nodeCount * sizeof(unsigned char) + nodeCount * sizeof(T);
-        else if (nodeCount <= 65536)
-            encodeStartIndex =
-                1 + 2 * nodeCount * sizeof(unsigned short) + nodeCount * sizeof(unsigned char) + nodeCount * sizeof(T);
-        else
-            encodeStartIndex =
-                1 + 2 * nodeCount * sizeof(unsigned int) + nodeCount * sizeof(unsigned char) + nodeCount * sizeof(T);
-
-        size_t tree_bytes = sizeof(int) + sizeof(int) + encodeStartIndex;
+        const size_t index_size = (nodeCount <= 256)
+                                      ? sizeof(unsigned char)
+                                      : ((nodeCount <= 65536) ? sizeof(unsigned short) : sizeof(unsigned int));
+        /// The state count is stored after the node count. Only the encoder needs it, so it is skipped.
+        const size_t tree_bytes =
+            2 * sizeof(int) + 1 + static_cast<size_t>(nodeCount) * (2 * index_size + sizeof(T) + sizeof(unsigned char));
         if (tree_bytes > remaining_length)
             throw std::out_of_range("SZ3 Huffman: tree exceeds compressed buffer");
 
-        /// The node pool is sized from stateNum, but the tree is reconstructed from nodeCount nodes; both come
-        /// from untrusted data. createHuffmanTree allocates a pool of 2*allNodes = 4*stateNum nodes, and the
-        /// reconstruction creates at most nodeCount of them, so reject a stateNum that is non-positive or too
-        /// small to hold nodeCount nodes - otherwise new_node2 would write past the end of the pool.
-        if (stateNum <= 0 || static_cast<size_t>(nodeCount) > 4 * static_cast<size_t>(stateNum))
-            throw std::out_of_range("SZ3 Huffman: node count exceeds the tree pool capacity");
-
-        huffmanTree = createHuffmanTree(stateNum);
-        treeRoot = reconstruct_HuffTree_from_bytes_anyStates(c + sizeof(int) + sizeof(int), nodeCount);
+        const uchar *tree = c + 2 * sizeof(int);
+        if (nodeCount <= 256)
+            read_tree<unsigned char>(tree);
+        else if (nodeCount <= 65536)
+            read_tree<unsigned short>(tree);
+        else
+            read_tree<unsigned int>(tree);
+        treeRoot = decode_nodes.data();
         c += tree_bytes;
         remaining_length -= tree_bytes;
         decode_remaining_length = remaining_length;
@@ -325,126 +321,30 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
     size_t decode_remaining_length = 0;
     T offset;
 
-    node reconstruct_HuffTree_from_bytes_anyStates(const unsigned char *bytes, uint nodeCount) {
-        if (nodeCount <= 256) {
-            unsigned char *L = static_cast<unsigned char *>(malloc(nodeCount * sizeof(unsigned char)));
-            memset(L, 0, nodeCount * sizeof(unsigned char));
-            unsigned char *R = static_cast<unsigned char *>(malloc(nodeCount * sizeof(unsigned char)));
-            memset(R, 0, nodeCount * sizeof(unsigned char));
-            T *C = static_cast<T *>(malloc(nodeCount * sizeof(T)));
-            memset(C, 0, nodeCount * sizeof(T));
-            unsigned char *t = static_cast<unsigned char *>(malloc(nodeCount * sizeof(unsigned char)));
-            memset(t, 0, nodeCount * sizeof(unsigned char));
-            // TODO: Endian type
-            // unsigned char cmpSysEndianType = bytes[0];
-            // if(cmpSysEndianType!=(unsigned char)sysEndianType)
-            // {
-            // 	unsigned char* p = (unsigned char*)(bytes+1+2*nodeCount*sizeof(unsigned char));
-            // 	size_t i = 0, size = nodeCount*sizeof(unsigned int);
-            // 	while(1)
-            // 	{
-            // 		symTransform_4bytes(p);
-            // 		i+=sizeof(unsigned int);
-            // 		if(i<size)
-            // 			p+=sizeof(unsigned int);
-            // 		else
-            // 			break;
-            // 	}
-            // }
-            memcpy(L, bytes + 1, nodeCount * sizeof(unsigned char));
-            memcpy(R, bytes + 1 + nodeCount * sizeof(unsigned char), nodeCount * sizeof(unsigned char));
-            memcpy(C, bytes + 1 + 2 * nodeCount * sizeof(unsigned char), nodeCount * sizeof(T));
-            memcpy(t, bytes + 1 + 2 * nodeCount * sizeof(unsigned char) + nodeCount * sizeof(T),
-                   nodeCount * sizeof(unsigned char));
-            node root = this->new_node2(C[0], t[0]);
-            this->unpad_tree<uchar>(L, R, C, t, 0, root, nodeCount);
-            free(L);
-            free(R);
-            free(C);
-            free(t);
-            return root;
-        } else if (nodeCount <= 65536) {
-            unsigned short *L = static_cast<unsigned short *>(malloc(nodeCount * sizeof(unsigned short)));
-            memset(L, 0, nodeCount * sizeof(unsigned short));
-            unsigned short *R = static_cast<unsigned short *>(malloc(nodeCount * sizeof(unsigned short)));
-            memset(R, 0, nodeCount * sizeof(unsigned short));
-            T *C = static_cast<T *>(malloc(nodeCount * sizeof(T)));
-            memset(C, 0, nodeCount * sizeof(T));
-            unsigned char *t = static_cast<unsigned char *>(malloc(nodeCount * sizeof(unsigned char)));
-            memset(t, 0, nodeCount * sizeof(unsigned char));
+    std::vector<node_t> decode_nodes;  // the nodes of a loaded tree, in the stored order
 
-            // TODO: Endian type
-            // unsigned char cmpSysEndianType = bytes[0];
-            // if(cmpSysEndianType!=(unsigned char)sysEndianType)
-            // {
-            // 	unsigned char* p = (unsigned char*)(bytes+1);
-            // 	size_t i = 0, size = 3*nodeCount*sizeof(unsigned int);
-            // 	while(1)
-            // 	{
-            // 		symTransform_4bytes(p);
-            // 		i+=sizeof(unsigned int);
-            // 		if(i<size)
-            // 			p+=sizeof(unsigned int);
-            // 		else
-            // 			break;
-            // 	}
-            // }
-
-            memcpy(L, bytes + 1, nodeCount * sizeof(unsigned short));
-            memcpy(R, bytes + 1 + nodeCount * sizeof(unsigned short), nodeCount * sizeof(unsigned short));
-            memcpy(C, bytes + 1 + 2 * nodeCount * sizeof(unsigned short), nodeCount * sizeof(T));
-
-            memcpy(t, bytes + 1 + 2 * nodeCount * sizeof(unsigned short) + nodeCount * sizeof(T),
-                   nodeCount * sizeof(unsigned char));
-
-            node root = this->new_node2(0, 0);
-            this->unpad_tree<unsigned short>(L, R, C, t, 0, root, nodeCount);
-            free(L);
-            free(R);
-            free(C);
-            free(t);
-            return root;
-        } else  // nodeCount>65536
-        {
-            unsigned int *L = static_cast<unsigned int *>(malloc(nodeCount * sizeof(unsigned int)));
-            memset(L, 0, nodeCount * sizeof(unsigned int));
-            unsigned int *R = static_cast<unsigned int *>(malloc(nodeCount * sizeof(unsigned int)));
-            memset(R, 0, nodeCount * sizeof(unsigned int));
-            T *C = static_cast<T *>(malloc(nodeCount * sizeof(T)));
-            memset(C, 0, nodeCount * sizeof(T));
-            unsigned char *t = static_cast<unsigned char *>(malloc(nodeCount * sizeof(unsigned char)));
-            memset(t, 0, nodeCount * sizeof(unsigned char));
-            // TODO: Endian type
-            // unsigned char cmpSysEndianType = bytes[0];
-            // if(cmpSysEndianType!=(unsigned char)sysEndianType)
-            // {
-            // 	unsigned char* p = (unsigned char*)(bytes+1);
-            // 	size_t i = 0, size = 3*nodeCount*sizeof(unsigned int);
-            // 	while(1)
-            // 	{
-            // 		symTransform_4bytes(p);
-            // 		i+=sizeof(unsigned int);
-            // 		if(i<size)
-            // 			p+=sizeof(unsigned int);
-            // 		else
-            // 			break;
-            // 	}
-            // }
-
-            memcpy(L, bytes + 1, nodeCount * sizeof(unsigned int));
-            memcpy(R, bytes + 1 + nodeCount * sizeof(unsigned int), nodeCount * sizeof(unsigned int));
-            memcpy(C, bytes + 1 + 2 * nodeCount * sizeof(unsigned int), nodeCount * sizeof(T));
-
-            memcpy(t, bytes + 1 + 2 * nodeCount * sizeof(unsigned int) + nodeCount * sizeof(T),
-                   nodeCount * sizeof(unsigned char));
-
-            node root = this->new_node2(0, 0);
-            this->unpad_tree<unsigned int>(L, R, C, t, 0, root, nodeCount);
-            free(L);
-            free(R);
-            free(C);
-            free(t);
-            return root;
+    // Reads the tree written by convert_HuffTree_to_bytes_anyStates: node i of the stored tree is decode_nodes[i].
+    template <class T1>
+    void read_tree(const uchar *bytes) {
+        const size_t n = nodeCount;
+        const uchar *L = bytes + 1;
+        const uchar *R = L + n * sizeof(T1);
+        const uchar *C = R + n * sizeof(T1);
+        const uchar *t = C + n * sizeof(T);
+        decode_nodes.assign(n, node_t{});
+        for (size_t i = 0; i < n; i++) {
+            node_t &x = decode_nodes[i];
+            memcpy(&x.c, C + i * sizeof(T), sizeof(T));
+            x.t = t[i];
+            if (x.t) continue;
+            T1 l, r;
+            memcpy(&l, L + i * sizeof(T1), sizeof(T1));
+            memcpy(&r, R + i * sizeof(T1), sizeof(T1));
+            // pad_tree gives a child a higher index than its parent, so every walk ends at a leaf.
+            if (l <= i || l >= n || r <= i || r >= n)
+                throw std::out_of_range("SZ3 Huffman: invalid child index in tree");
+            x.left = &decode_nodes[l];
+            x.right = &decode_nodes[r];
         }
     }
 
@@ -465,12 +365,6 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
             // n->c = 0;
         }
         return n;
-    }
-
-    node new_node2(T c, unsigned char t) {
-        huffmanTree->pool[huffmanTree->n_nodes].c = c;
-        huffmanTree->pool[huffmanTree->n_nodes].t = t;
-        return huffmanTree->pool + huffmanTree->n_nodes++;
     }
 
     /* priority queue */
@@ -618,33 +512,6 @@ class HuffmanEncoder : public concepts::EncoderInterface<T> {
             huffmanTree->n_inode++;
             R[i] = huffmanTree->n_inode;
             pad_tree(L, R, C, t, huffmanTree->n_inode, rroot);
-        }
-    }
-
-    template <class T1>
-    void unpad_tree(T1 *L, T1 *R, T *C, unsigned char *t, unsigned int i, node root, unsigned int nodeCount) {
-        // root->c = C[i];
-        if (root->t == 0) {
-            T1 l, r;
-            l = L[i];
-            if (l != 0) {
-                // Child indices come from untrusted data. pad_tree always assigns a child a higher index than
-                // its parent, so a valid index satisfies i < l < nodeCount. Enforcing this prevents reading
-                // L/R/C/t out of bounds and prevents a cycle that would overflow the node pool.
-                if (l <= i || l >= nodeCount)
-                    throw std::out_of_range("SZ3 Huffman: invalid left child index in tree");
-                node lroot = new_node2(C[l], t[l]);
-                root->left = lroot;
-                unpad_tree(L, R, C, t, l, lroot, nodeCount);
-            }
-            r = R[i];
-            if (r != 0) {
-                if (r <= i || r >= nodeCount)
-                    throw std::out_of_range("SZ3 Huffman: invalid right child index in tree");
-                node rroot = new_node2(C[r], t[r]);
-                root->right = rroot;
-                unpad_tree(L, R, C, t, r, rroot, nodeCount);
-            }
         }
     }
 
